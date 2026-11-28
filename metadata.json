@@ -1,0 +1,6 @@
+{
+  "name": "5-STAR OUTLAW",
+  "description": "5-STAR OUTLAW — Open-world 3D cyberpunk gangster sandbox with combo multipliers, safehouse cash banking, Syndicate XP ranks, vehicle hijacking, and a 130 BPM Phonk beat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Play, Sparkles, X } from 'lucide-react';
+import { cgRequestRewardedAd } from '../game/crazygames';
 
 export type RewardedAdKind = 'free_armor' | 'double_deposit';
 
@@ -10,35 +11,17 @@ interface RewardedAdModalProps {
   onCancel: () => void;
 }
 
-interface CrazyGamesWindow extends Window {
-  CrazyGames?: {
-    SDK?: {
-      ad?: {
-        requestAd?: (
-          type: 'rewarded' | 'midgame',
-          callbacks: {
-            adStarted?: () => void;
-            adFinished?: () => void;
-            adError?: () => void;
-          },
-        ) => void;
-      };
-    };
-  };
-}
-
 export function RewardedAdModal({ kind, rewardLabel, onClaim, onCancel }: RewardedAdModalProps) {
   const [secondsLeft, setSecondsLeft] = useState(3);
   const [sdkMode, setSdkMode] = useState(false);
 
   useEffect(() => {
-    const cg = (window as CrazyGamesWindow).CrazyGames?.SDK?.ad;
-    if (cg?.requestAd) {
+    const requested = cgRequestRewardedAd({
+      adFinished: () => onClaim(),
+      adError: () => onCancel(),
+    });
+    if (requested) {
       setSdkMode(true);
-      cg.requestAd('rewarded', {
-        adFinished: () => onClaim(),
-        adError: () => onCancel(),
-      });
       return;
     }
 

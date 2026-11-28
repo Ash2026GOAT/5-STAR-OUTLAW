@@ -238,6 +238,26 @@ export function buildNeonCity(textures: ProceduralTextureSet): CityBuildResult {
         { kind: 'cone', x: cx + 9, z: cz - lampOffset, rotY: 0 },
       );
 
+      // Scatter Explosive Red Hazard Barrels at tactical corners & combat zones
+      if ((bx + bz) % 2 === 0 || (bx === 1 && bz === -1) || (bx === -1 && bz === 1)) {
+        destructiblePropSpots.push(
+          { kind: 'barrel', x: cx + lampOffset - 0.8, z: cz + 4.5, rotY: 0 },
+        );
+      }
+      if (bx === 1 && bz === -1) {
+        // Extra barrels in Neon Market rival gang zone
+        destructiblePropSpots.push(
+          { kind: 'barrel', x: cx - 8, z: cz - 6, rotY: 0 },
+          { kind: 'barrel', x: cx + 8, z: cz + 7, rotY: 0 },
+        );
+      } else if (bx === -1 && bz === 1) {
+        // Extra barrels in Bank Vault plaza
+        destructiblePropSpots.push(
+          { kind: 'barrel', x: cx - 10, z: cz + 5, rotY: 0 },
+          { kind: 'barrel', x: cx + 10, z: cz + 5, rotY: 0 },
+        );
+      }
+
       // Special District 1: Central Neon Park (bx === 0, bz === 0 -> center 29, 29)
       if (bx === 0 && bz === 0) {
         const lawn = new THREE.Mesh(

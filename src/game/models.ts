@@ -986,7 +986,7 @@ export function createPickupMesh(kind: PickupKind): THREE.Group {
   return g;
 }
 
-export type DestructiblePropKind = 'lamp' | 'hydrant' | 'cone';
+export type DestructiblePropKind = 'lamp' | 'hydrant' | 'cone' | 'barrel';
 
 export function createDestructiblePropMesh(kind: DestructiblePropKind): THREE.Group {
   const g = new THREE.Group();
@@ -1023,6 +1023,31 @@ export function createDestructiblePropMesh(kind: DestructiblePropKind): THREE.Gr
     const topNut = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.14, 6), metalMat);
     topNut.position.y = 1.05;
     g.add(base, body, dome, nozzleBar, topNut);
+  } else if (kind === 'barrel') {
+    const drumMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.38, metalness: 0.52 });
+    const ribMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.72 });
+    const hazardMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xf97316,
+      emissiveIntensity: 0.65,
+      roughness: 0.32,
+    });
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 1.24, 14), drumMat);
+    drum.position.y = 0.62;
+    drum.castShadow = true;
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.47, 0.47, 0.28, 14), hazardMat);
+    band.position.y = 0.64;
+    const ribLow = new THREE.Mesh(new THREE.TorusGeometry(0.465, 0.032, 6, 14), ribMat);
+    ribLow.rotation.x = Math.PI / 2;
+    ribLow.position.y = 0.34;
+    const ribHigh = ribLow.clone();
+    ribHigh.position.y = 0.92;
+    const cap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.12, 0.12, 0.08, 8),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf97316, emissiveIntensity: 1.4 }),
+    );
+    cap.position.set(0.18, 1.26, 0);
+    g.add(drum, band, ribLow, ribHigh, cap);
   } else {
     const orangeMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45, metalness: 0.08 });
     const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xe2e8f0, emissiveIntensity: 0.35, roughness: 0.3 });

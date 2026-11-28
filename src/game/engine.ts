@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEngine } from './audio';
+import { cgGameplayStart, cgGameplayStop } from './crazygames';
 import { buildNeonCity, type AABB, type CityBuildResult } from './city';
 import {
   createDestructiblePropMesh,
@@ -44,6 +45,11 @@ const _camGoal = new THREE.Vector3();
 const _lookGoal = new THREE.Vector3();
 const _rayOrigin = new THREE.Vector3();
 const _rayDir = new THREE.Vector3();
+const _camPos = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _muzzlePos = new THREE.Vector3();
+const _aimDir = new THREE.Vector3();
+const _losDir = new THREE.Vector3();
 
 interface VehicleEntity {
   id: number;
@@ -57,6 +63,8 @@ interface VehicleEntity {
   heading: number;
   speed: number;
   steerAngle: number;
+  smoothSteer: number;
+  driftSlip: number;
   health: number;
   maxHealth: number;
   destroyed: boolean;
@@ -181,6 +189,12 @@ interface RoadblockEntity {
   active: boolean;
 }
 
+interface SkidMark {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+}
+
 const MISSION_ORDER: MissionType[] = ['gang_elimination', 'bank_heist', 'street_race'];
 
 export class GangsterSandboxEngine {
@@ -210,6 +224,8 @@ export class GangsterSandboxEngine {
   private playerX = 11;
   private playerY = 0.18;
   private playerZ = 11;
+  private playerVelX = 0;
+  private playerVelZ = 0;
   private playerVy = 0;
   private playerHeading = Math.PI;
   private playerGrounded = true;
@@ -320,12 +336,21 @@ export class GangsterSandboxEngine {
   private camShake = 0;
   private shakeDirX = 0;
   private shakeDirY = 0;
+  private manualLookTimer = 0;
   private keys = new Set<string>();
   private pointerLocked = false;
   private isDraggingMouse = false;
 
+  // Aiming, Skid Trails & CrazyGames Lifecycle
+  private aimLocked = false;
+  private aimTargetPoint = new THREE.Vector3();
+  private skidMarks: SkidMark[] = [];
+  private skidSpawnTimer = 0;
+  private cgGameplayActive = false;
+
   private sparkGeo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
   private smokeGeo = new THREE.SphereGeometry(0.28, 6, 6);
+  private skidGeo = new THREE.PlaneGeometry(0.3, 0.92);
 
   constructor(container: HTMLElement, onHudUpdate: (hud: HudSnapshot) => void) {
     this.container = container;
@@ -396,6 +421,20 @@ export class GangsterSandboxEngine {
     });
   }
 
+  private notifyCgStart(): void {
+    if (!this.cgGameplayActive) {
+      this.cgGameplayActive = true;
+      cgGameplayStart();
+    }
+  }
+
+  private notifyCgStop(): void {
+    if (this.cgGameplayActive) {
+      this.cgGameplayActive = false;
+      cgGameplayStop();
+    }
+  }
+
   public startGame(nickname?: string): void {
     if (nickname && nickname.trim()) {
       this.nickname = nickname.trim().slice(0, 18);
@@ -403,6 +442,9 @@ export class GangsterSandboxEngine {
     this.gameStarted = true;
     this.sound.unlock();
     this.camLookSmooth.set(this.playerX, this.playerY + 1.45, this.playerZ);
+    if (!this.paused && !this.isWasted) {
+      this.notifyCgStart();
+    }
     this.saveProgress();
     this.emitHud();
   }
@@ -418,6 +460,7 @@ export class GangsterSandboxEngine {
   }
 
   public setPaused(p: boolean): void {
+    const wasPaused = this.paused;
     this.paused = p;
     if (p) {
       this.keys.clear();
@@ -427,6 +470,11 @@ export class GangsterSandboxEngine {
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock?.();
       }
+      if (this.gameStarted && !wasPaused) {
+        this.notifyCgStop();
+      }
+    } else if (this.gameStarted && wasPaused && !this.isWasted) {
+      this.notifyCgStart();
     }
     this.clock.getDelta(); // reset delta spike on resume
     this.emitHud();
@@ -479,6 +527,7 @@ export class GangsterSandboxEngine {
     pmrem.dispose();
 
     this.camera = new THREE.PerspectiveCamera(64, width / height, 0.25, 450);
+    this.skidGeo.rotateX(-Math.PI / 2);
 
     const hemi = new THREE.HemisphereLight(0x60a5fa, 0x1e1b2e, 0.85);
     this.scene.add(hemi);
@@ -738,6 +787,8 @@ export class GangsterSandboxEngine {
       heading,
       speed: 0,
       steerAngle: 0,
+      smoothSteer: 0,
+      driftSlip: 0,
       health: maxHealth,
       maxHealth,
       destroyed: false,
@@ -999,12 +1050,17 @@ export class GangsterSandboxEngine {
     this.playerX = this.city.playerSpawn.x;
     this.playerZ = this.city.playerSpawn.z;
     this.playerY = this.city.getGroundHeight(this.playerX, this.playerZ);
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
     this.playerVy = 0;
     this.playerGrounded = true;
     this.playerRig.group.visible = true;
     this.playerRig.group.position.set(this.playerX, this.playerY, this.playerZ);
     this.setupMission(this.activeMission, true);
     this.setPaused(false);
+    if (this.gameStarted) {
+      this.notifyCgStart();
+    }
     this.emitHud();
   }
 
@@ -1012,8 +1068,10 @@ export class GangsterSandboxEngine {
     if (this.currentVehicle) {
       this.handleHijackOrExit();
     }
+    this.notifyCgStop();
     this.setPaused(false);
     this.gameStarted = false;
+    this.aimLocked = false;
     this.saveProgress();
     this.emitHud();
   }
@@ -1144,6 +1202,9 @@ export class GangsterSandboxEngine {
   public addTouchLook(dx: number, dy: number): void {
     this.camYaw -= dx * 0.0055;
     this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0042, -0.18, 0.72);
+    if (this.currentVehicle) {
+      this.manualLookTimer = 1.35;
+    }
   }
 
   public setTouchFiring(firing: boolean): void {
@@ -1226,6 +1287,9 @@ export class GangsterSandboxEngine {
     if (document.pointerLockElement === this.renderer.domElement || this.isDraggingMouse) {
       this.camYaw -= e.movementX * 0.0028;
       this.camPitch = THREE.MathUtils.clamp(this.camPitch + e.movementY * 0.0022, -0.18, 0.72);
+      if (this.currentVehicle && (Math.abs(e.movementX) > 0 || Math.abs(e.movementY) > 0)) {
+        this.manualLookTimer = 1.35;
+      }
     }
   };
 
@@ -1284,6 +1348,8 @@ export class GangsterSandboxEngine {
       this.playerX = ex;
       this.playerZ = ez;
       this.playerY = this.city.getGroundHeight(ex, ez);
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
       this.playerVy = 0;
       this.playerGrounded = true;
       this.playerHeading = v.heading;
@@ -1310,8 +1376,12 @@ export class GangsterSandboxEngine {
         this.breachCashTruck(v);
       }
       this.currentVehicle = v;
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
       this.playerRig.group.visible = false;
-      this.camYaw = v.heading + Math.PI;
+      this.camYaw = v.heading;
+      this.camPitch = 0.22;
+      this.manualLookTimer = 0;
       this.sound.playHijackDoor();
       this.emitHud();
     }
@@ -1358,6 +1428,9 @@ export class GangsterSandboxEngine {
     const recoilKick =
       weaponId === 'rocket' ? 0.48 : weaponId === 'railgun' ? 0.42 : weaponId === 'shotgun' ? 0.28 : weaponId === 'rifle' ? 0.09 : 0.13;
     this.triggerDirectionalShake(recoilKick, (Math.random() - 0.5) * 0.45, 1.0);
+    const pitchKick =
+      weaponId === 'rocket' ? 0.036 : weaponId === 'railgun' ? 0.03 : weaponId === 'shotgun' ? 0.028 : weaponId === 'rifle' ? 0.01 : 0.014;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch - pitchKick, -0.18, 0.72);
 
     if (this.currentVehicle) {
       _rayOrigin.set(this.currentVehicle.x, this.currentVehicle.y + 1.3, this.currentVehicle.z);
@@ -1366,8 +1439,17 @@ export class GangsterSandboxEngine {
       this.playerRig.triggerRecoil();
     }
 
-    const baseDir = new THREE.Vector3();
-    this.camera.getWorldDirection(baseDir);
+    this.updateAimTarget();
+    this.camera.getWorldDirection(_camFwd);
+    const baseDir = _aimDir.copy(this.aimTargetPoint).sub(_rayOrigin);
+    if (baseDir.lengthSq() < 0.01) {
+      baseDir.copy(_camFwd);
+    } else {
+      baseDir.normalize();
+      if (baseDir.dot(_camFwd) < 0.25) {
+        baseDir.copy(_camFwd);
+      }
+    }
 
     this.muzzleFlashLight.color.setHex(
       weaponId === 'railgun' ? 0x22d3ee : weaponId === 'rocket' ? 0xf97316 : 0xfef08a,
@@ -1438,8 +1520,15 @@ export class GangsterSandboxEngine {
         if (v === this.currentVehicle || v.destroyed) continue;
         const d = this.rayIntersectsSphere(_rayOrigin, _rayDir, v.x, v.y + 0.85, v.z, 2.4, beamDist);
         if (d !== null) {
-          this.damageVehicle(v, spec.damage * rankDmgMult);
+          this.damageVehicle(v, spec.damage * rankDmgMult, true);
           this.spawnSparks(v.x, v.y + 0.9, v.z, 0xe879f9, 10);
+        }
+      }
+      for (const prop of this.destructibleProps) {
+        if (prop.smashed || prop.kind !== 'barrel') continue;
+        const d = this.rayIntersectsSphere(_rayOrigin, _rayDir, prop.x, prop.y + 0.65, prop.z, 0.72, beamDist);
+        if (d !== null) {
+          this.smashProp(prop, _rayDir.x, _rayDir.z, 20);
         }
       }
 
@@ -1463,6 +1552,7 @@ export class GangsterSandboxEngine {
       let bestDist = spec.range;
       let hitRival: RivalEntity | null = null;
       let hitVehicle: VehicleEntity | null = null;
+      let hitBarrel: DestructiblePropEntity | null = null;
 
       for (const b of this.city.colliders) {
         const dist = this.rayIntersectsAABB(_rayOrigin, _rayDir, b, bestDist);
@@ -1476,6 +1566,7 @@ export class GangsterSandboxEngine {
           bestDist = dist;
           hitRival = r;
           hitVehicle = null;
+          hitBarrel = null;
         }
       }
 
@@ -1486,6 +1577,18 @@ export class GangsterSandboxEngine {
           bestDist = dist;
           hitVehicle = v;
           hitRival = null;
+          hitBarrel = null;
+        }
+      }
+
+      for (const prop of this.destructibleProps) {
+        if (prop.smashed || prop.kind !== 'barrel') continue;
+        const dist = this.rayIntersectsSphere(_rayOrigin, _rayDir, prop.x, prop.y + 0.65, prop.z, 0.68, bestDist);
+        if (dist !== null && dist < bestDist) {
+          bestDist = dist;
+          hitBarrel = prop;
+          hitRival = null;
+          hitVehicle = null;
         }
       }
 
@@ -1495,6 +1598,7 @@ export class GangsterSandboxEngine {
           bestDist = groundDist;
           hitRival = null;
           hitVehicle = null;
+          hitBarrel = null;
         }
       }
 
@@ -1508,9 +1612,14 @@ export class GangsterSandboxEngine {
         this.spawnSparks(endPt.x, endPt.y, endPt.z, 0xf43f5e, 4);
         this.addWantedHeat(18);
       } else if (hitVehicle) {
-        this.damageVehicle(hitVehicle, spec.damage * rankDmgMult);
+        this.damageVehicle(hitVehicle, spec.damage * rankDmgMult, true);
         this.spawnSparks(endPt.x, endPt.y, endPt.z, 0xfacc15, 4);
         this.addWantedHeat(hitVehicle.policeTier > 0 ? 40 : 14);
+      } else if (hitBarrel) {
+        this.hitMarker = 'kill';
+        this.hitMarkerTimer = 0.22;
+        this.sound.playHitTick(true);
+        this.smashProp(hitBarrel, _rayDir.x, _rayDir.z, 20);
       } else if (bestDist < spec.range) {
         this.spawnSparks(endPt.x, endPt.y, endPt.z, 0xfbbf24, 2);
       }
@@ -1573,13 +1682,25 @@ export class GangsterSandboxEngine {
     }
   }
 
-  private damageVehicle(v: VehicleEntity, dmg: number): void {
+  private damageVehicle(v: VehicleEntity, dmg: number, fromWeapon = false): void {
     if (v.destroyed) return;
     const effectiveDmg = v === this.currentVehicle && this.hasArmoredChassis ? dmg * 0.5 : dmg;
     v.health -= effectiveDmg;
-    if (this.hitMarker !== 'kill') {
-      this.hitMarker = 'hit';
-      this.hitMarkerTimer = 0.12;
+    if (v !== this.currentVehicle) {
+      if (this.hitMarker !== 'kill') {
+        this.hitMarker = 'hit';
+        this.hitMarkerTimer = 0.13;
+      }
+      if (fromWeapon) {
+        this.sound.playHitTick(v.health <= 0);
+        this.spawnPopup(
+          v.x + (Math.random() - 0.5) * 0.6,
+          v.y + 1.85,
+          v.z,
+          `-${Math.round(effectiveDmg)}`,
+          v.isCashTruck ? '#facc15' : '#fbbf24',
+        );
+      }
     }
     if (v.health <= 0) {
       v.health = 0;
@@ -1588,8 +1709,10 @@ export class GangsterSandboxEngine {
       v.hasDriver = false;
       (v.rig.bodyMesh.material as THREE.MeshPhysicalMaterial).color.setHex(0x1f2937);
       v.respawnTimer = v.isCashTruck ? 10 : v.isGoldSupercar ? 12 : 20;
-      this.hitMarker = 'kill';
-      this.hitMarkerTimer = 0.24;
+      if (v !== this.currentVehicle) {
+        this.hitMarker = 'kill';
+        this.hitMarkerTimer = 0.24;
+      }
       this.grantXp(v.isCashTruck ? 180 : v.policeTier >= 2 ? 110 : 60);
       if (v.isCashTruck && !v.cashTruckLooted) {
         this.breachCashTruck(v);
@@ -1610,6 +1733,17 @@ export class GangsterSandboxEngine {
     if (prop.smashed) return;
     prop.smashed = true;
     prop.respawnTimer = 35;
+
+    if (prop.kind === 'barrel') {
+      prop.mesh.visible = false;
+      this.carriedCash += 25;
+      this.totalCashEarned += 25;
+      this.grantXp(20);
+      this.spawnPopup(prop.x, prop.y + 1.6, prop.z, '+$25 BOOM', '#f97316');
+      this.triggerExplosion(prop.x, prop.y + 0.65, prop.z, 9.5, 130);
+      return;
+    }
+
     const mag = Math.max(0.01, Math.hypot(dirX, dirZ));
     const nx = dirX / mag;
     const nz = dirZ / mag;
@@ -1704,6 +1838,8 @@ export class GangsterSandboxEngine {
 
       this.isWasted = true;
       this.wastedTimer = 2.8;
+      this.aimLocked = false;
+      this.notifyCgStop();
       // 70% Unbanked Carried Cash Penalty; Banked Safehouse Cash stays 100% safe!
       const penalty = Math.floor(this.carriedCash * 0.7);
       this.carriedCash = Math.max(0, this.carriedCash - penalty);
@@ -1826,10 +1962,171 @@ export class GangsterSandboxEngine {
     return tmin > 0 ? tmin : null;
   }
 
-  private resolveCircleBuildingCollision(x: number, z: number, radius: number): { x: number; z: number; collided: boolean } {
+  private hasClearLineOfSight(from: THREE.Vector3, tx: number, ty: number, tz: number): boolean {
+    _losDir.set(tx - from.x, ty - from.y, tz - from.z);
+    const dist = _losDir.length();
+    if (dist <= 0.25) return true;
+    _losDir.divideScalar(dist);
+    for (const b of this.city.colliders) {
+      const hitDist = this.rayIntersectsAABB(from, _losDir, b, dist - 0.35);
+      if (hitDist !== null && hitDist < dist - 0.35) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private updateAimTarget(): void {
+    if (!this.gameStarted || this.isWasted) {
+      this.aimLocked = false;
+      return;
+    }
+
+    _camPos.copy(this.camera.position);
+    this.camera.getWorldDirection(_camFwd);
+
+    if (this.currentVehicle) {
+      _muzzlePos.set(this.currentVehicle.x, this.currentVehicle.y + 1.3, this.currentVehicle.z);
+    } else {
+      _muzzlePos.set(this.playerX, this.playerY + 1.45, this.playerZ);
+    }
+
+    const maxAimRange = 115;
+    let bestScore = 0.085;
+    let lockedX = 0;
+    let lockedY = 0;
+    let lockedZ = 0;
+    let foundLock = false;
+
+    // 1. Subtle magnetic soft aim-assist onto enemies within a tight cone around the crosshair
+    for (const r of this.rivals) {
+      if (!r.alive) continue;
+      const dist = Math.hypot(r.x - _muzzlePos.x, r.z - _muzzlePos.z);
+      if (dist > 85 || dist < 0.8) continue;
+      const ty = r.y + 1.1;
+      _v1.set(r.x, ty, r.z).project(this.camera);
+      if (_v1.z <= 0 || _v1.z >= 1) continue;
+      const screenDist = Math.hypot(_v1.x, _v1.y);
+      if (screenDist < bestScore && this.hasClearLineOfSight(_muzzlePos, r.x, ty, r.z)) {
+        bestScore = screenDist;
+        lockedX = r.x;
+        lockedY = ty;
+        lockedZ = r.z;
+        foundLock = true;
+      }
+    }
+
+    // Also allow soft lock onto chasing police / cash trucks or explosive barrels
+    if (!foundLock) {
+      let bestVehScore = 0.08;
+      for (const v of this.vehicles) {
+        if (v === this.currentVehicle || v.destroyed || (v.policeTier === 0 && !v.isCashTruck)) continue;
+        const dist = Math.hypot(v.x - _muzzlePos.x, v.z - _muzzlePos.z);
+        if (dist > 85 || dist < 1.5) continue;
+        const ty = v.y + 0.85;
+        _v1.set(v.x, ty, v.z).project(this.camera);
+        if (_v1.z <= 0 || _v1.z >= 1) continue;
+        const screenDist = Math.hypot(_v1.x, _v1.y);
+        if (screenDist < bestVehScore && this.hasClearLineOfSight(_muzzlePos, v.x, ty, v.z)) {
+          bestVehScore = screenDist;
+          lockedX = v.x;
+          lockedY = ty;
+          lockedZ = v.z;
+          foundLock = true;
+        }
+      }
+    }
+
+    if (!foundLock) {
+      let bestBarrelScore = 0.08;
+      for (const prop of this.destructibleProps) {
+        if (prop.smashed || prop.kind !== 'barrel') continue;
+        const dist = Math.hypot(prop.x - _muzzlePos.x, prop.z - _muzzlePos.z);
+        if (dist > 75 || dist < 1.0) continue;
+        const ty = prop.y + 0.65;
+        _v1.set(prop.x, ty, prop.z).project(this.camera);
+        if (_v1.z <= 0 || _v1.z >= 1) continue;
+        const screenDist = Math.hypot(_v1.x, _v1.y);
+        if (screenDist < bestBarrelScore && this.hasClearLineOfSight(_muzzlePos, prop.x, ty, prop.z)) {
+          bestBarrelScore = screenDist;
+          lockedX = prop.x;
+          lockedY = ty;
+          lockedZ = prop.z;
+          foundLock = true;
+        }
+      }
+    }
+
+    if (foundLock) {
+      this.aimLocked = true;
+      this.aimTargetPoint.set(lockedX, lockedY, lockedZ);
+      return;
+    }
+
+    this.aimLocked = false;
+    const minCamDist = _camPos.distanceTo(_muzzlePos) + 0.65;
+    let bestCamDist = maxAimRange;
+
+    for (const b of this.city.colliders) {
+      const d = this.rayIntersectsAABB(_camPos, _camFwd, b, bestCamDist);
+      if (d !== null && d > minCamDist && d < bestCamDist) {
+        bestCamDist = d;
+      }
+    }
+
+    for (const r of this.rivals) {
+      if (!r.alive) continue;
+      const d = this.rayIntersectsSphere(_camPos, _camFwd, r.x, r.y + 1.1, r.z, 0.88, bestCamDist);
+      if (d !== null && d > minCamDist && d < bestCamDist) {
+        bestCamDist = d;
+        this.aimLocked = true;
+      }
+    }
+
+    for (const v of this.vehicles) {
+      if (v === this.currentVehicle || v.destroyed) continue;
+      const d = this.rayIntersectsSphere(_camPos, _camFwd, v.x, v.y + 0.8, v.z, 2.1, bestCamDist);
+      if (d !== null && d > minCamDist && d < bestCamDist) {
+        bestCamDist = d;
+        if (v.policeTier > 0 || v.isCashTruck) {
+          this.aimLocked = true;
+        }
+      }
+    }
+
+    for (const prop of this.destructibleProps) {
+      if (prop.smashed || prop.kind !== 'barrel') continue;
+      const d = this.rayIntersectsSphere(_camPos, _camFwd, prop.x, prop.y + 0.65, prop.z, 0.68, bestCamDist);
+      if (d !== null && d > minCamDist && d < bestCamDist) {
+        bestCamDist = d;
+        this.aimLocked = true;
+      }
+    }
+
+    if (_camFwd.y < -0.005) {
+      const groundDist = -_camPos.y / _camFwd.y;
+      if (groundDist > minCamDist && groundDist < bestCamDist) {
+        bestCamDist = groundDist;
+      }
+    }
+
+    this.aimTargetPoint.copy(_camPos).addScaledVector(_camFwd, bestCamDist);
+  }
+
+  private resolveCircleBuildingCollision(
+    x: number,
+    z: number,
+    radius: number,
+  ): { x: number; z: number; collided: boolean; nx: number; nz: number } {
     let nx = THREE.MathUtils.clamp(x, -CITY_HALF_EXTENT + 2, CITY_HALF_EXTENT - 2);
     let nz = THREE.MathUtils.clamp(z, -CITY_HALF_EXTENT + 2, CITY_HALF_EXTENT - 2);
     let collided = nx !== x || nz !== z;
+    let normX = 0;
+    let normZ = 0;
+    if (nx < x) normX -= 1;
+    else if (nx > x) normX += 1;
+    if (nz < z) normZ -= 1;
+    else if (nz > z) normZ += 1;
 
     for (const b of this.city.colliders) {
       const closestX = THREE.MathUtils.clamp(nx, b.minX, b.maxX);
@@ -1842,18 +2139,31 @@ export class GangsterSandboxEngine {
         const dist = Math.sqrt(distSq);
         if (dist > 0.0001) {
           const push = radius - dist;
-          nx += (dx / dist) * push;
-          nz += (dz / dist) * push;
+          const cx = dx / dist;
+          const cz = dz / dist;
+          nx += cx * push;
+          nz += cz * push;
+          normX += cx;
+          normZ += cz;
         } else {
           const left = Math.abs(nx - b.minX);
           const right = Math.abs(b.maxX - nx);
           const top = Math.abs(nz - b.minZ);
           const bottom = Math.abs(b.maxZ - nz);
           const m = Math.min(left, right, top, bottom);
-          if (m === left) nx = b.minX - radius;
-          else if (m === right) nx = b.maxX + radius;
-          else if (m === top) nz = b.minZ - radius;
-          else nz = b.maxZ + radius;
+          if (m === left) {
+            nx = b.minX - radius;
+            normX -= 1;
+          } else if (m === right) {
+            nx = b.maxX + radius;
+            normX += 1;
+          } else if (m === top) {
+            nz = b.minZ - radius;
+            normZ -= 1;
+          } else {
+            nz = b.maxZ + radius;
+            normZ += 1;
+          }
         }
       }
     }
@@ -1861,18 +2171,129 @@ export class GangsterSandboxEngine {
     // Collide with active 5-star roadblocks
     for (const rb of this.roadblocks) {
       if (!rb.active) continue;
-      const dist = Math.hypot(nx - rb.x, nz - rb.z);
+      const dx = nx - rb.x;
+      const dz = nz - rb.z;
+      const dist = Math.hypot(dx, dz);
       if (dist < radius + 2.2) {
         collided = true;
         const push = radius + 2.2 - dist;
         if (dist > 0.01) {
-          nx += ((nx - rb.x) / dist) * push;
-          nz += ((nz - rb.z) / dist) * push;
+          const cx = dx / dist;
+          const cz = dz / dist;
+          nx += cx * push;
+          nz += cz * push;
+          normX += cx;
+          normZ += cz;
         }
       }
     }
 
-    return { x: nx, z: nz, collided };
+    const nLen = Math.hypot(normX, normZ);
+    if (nLen > 0.0001) {
+      normX /= nLen;
+      normZ /= nLen;
+    }
+
+    return { x: nx, z: nz, collided, nx: normX, nz: normZ };
+  }
+
+  private getVehicleSurfaceDist(v: VehicleEntity, px: number, pz: number): number {
+    const yaw = v.heading + v.driftSlip;
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const dx = px - v.x;
+    const dz = pz - v.z;
+    const localRight = dx * rightX + dz * rightZ;
+    const localFwd = dx * fwdX + dz * fwdZ;
+    const ex = Math.max(0, Math.abs(localRight) - v.rig.halfWidth);
+    const ez = Math.max(0, Math.abs(localFwd) - v.rig.halfLength);
+    return Math.hypot(ex, ez);
+  }
+
+  private resolveCircleVehicleOBB(
+    x: number,
+    z: number,
+    y: number,
+    radius: number,
+    allowRoofStand: boolean,
+  ): { x: number; z: number; roofY: number; collided: boolean } {
+    let nx = x;
+    let nz = z;
+    let roofY = -Infinity;
+    let collided = false;
+
+    for (const v of this.vehicles) {
+      if (v === this.currentVehicle) continue;
+      const yaw = v.heading + v.driftSlip;
+      const fwdX = Math.sin(yaw);
+      const fwdZ = Math.cos(yaw);
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+
+      const hw = v.rig.halfWidth + 0.08;
+      const hl = v.rig.halfLength + 0.08;
+
+      const dx = nx - v.x;
+      const dz = nz - v.z;
+      const localRight = dx * rightX + dz * rightZ;
+      const localFwd = dx * fwdX + dz * fwdZ;
+
+      const clampedRight = THREE.MathUtils.clamp(localRight, -hw, hw);
+      const clampedFwd = THREE.MathUtils.clamp(localFwd, -hl, hl);
+      const diffRight = localRight - clampedRight;
+      const diffFwd = localFwd - clampedFwd;
+      const distSq = diffRight * diffRight + diffFwd * diffFwd;
+
+      if (distSq < radius * radius) {
+        const carRoofHeight = v.y + (v.style === 'enforcer' || v.style === 'cash_truck' ? 1.85 : 1.32);
+        if (allowRoofStand && y >= carRoofHeight - 0.15) {
+          roofY = Math.max(roofY, carRoofHeight);
+          continue;
+        }
+        collided = true;
+        const dist = Math.sqrt(distSq);
+        if (dist > 0.0001) {
+          const push = radius - dist;
+          const nR = diffRight / dist;
+          const nF = diffFwd / dist;
+          nx += (rightX * nR + fwdX * nF) * push;
+          nz += (rightZ * nR + fwdZ * nF) * push;
+        } else {
+          const penRight = hw - Math.abs(localRight);
+          const penFwd = hl - Math.abs(localFwd);
+          if (penRight < penFwd) {
+            const s = localRight >= 0 ? 1 : -1;
+            const push = penRight + radius;
+            nx += rightX * s * push;
+            nz += rightZ * s * push;
+          } else {
+            const s = localFwd >= 0 ? 1 : -1;
+            const push = penFwd + radius;
+            nx += fwdX * s * push;
+            nz += fwdZ * s * push;
+          }
+        }
+      }
+    }
+
+    // Solid cylinder collision with explosive barrels so player/NPCs cannot walk through them
+    for (const prop of this.destructibleProps) {
+      if (prop.smashed || prop.kind !== 'barrel') continue;
+      const dx = nx - prop.x;
+      const dz = nz - prop.z;
+      const minD = radius + 0.48;
+      const dist = Math.hypot(dx, dz);
+      if (dist < minD && dist > 0.001) {
+        collided = true;
+        const push = minD - dist;
+        nx += (dx / dist) * push;
+        nz += (dz / dist) * push;
+      }
+    }
+
+    return { x: nx, z: nz, roofY, collided };
   }
 
   private tick = (): void => {
@@ -1974,8 +2395,13 @@ export class GangsterSandboxEngine {
         this.playerX = this.city.playerSpawn.x;
         this.playerZ = this.city.playerSpawn.z;
         this.playerY = this.city.getGroundHeight(this.playerX, this.playerZ);
+        this.playerVelX = 0;
+        this.playerVelZ = 0;
         this.playerRig.group.visible = true;
         this.setupMission(this.activeMission, false);
+        if (!this.paused) {
+          this.notifyCgStart();
+        }
       }
     } else if (this.currentVehicle) {
       this.updatePlayerVehicle(dt);
@@ -1985,6 +2411,11 @@ export class GangsterSandboxEngine {
     this.touchJumpQueued = false;
 
     this.updateVehiclesAI(dt);
+    this.resolveAllVehicleCollisions();
+    if (this.currentVehicle) {
+      this.playerX = this.currentVehicle.x;
+      this.playerZ = this.currentVehicle.z;
+    }
     this.updateRivals(dt);
     this.updatePickups(dt);
     this.updateDestructibleProps(dt);
@@ -1992,6 +2423,7 @@ export class GangsterSandboxEngine {
     this.updateProjectilesAndFx(dt);
     this.updateWantedAndMissions(dt);
     this.updateCamera(dt);
+    this.updateAimTarget();
 
     const vSpeedRatio = this.currentVehicle ? Math.min(1, Math.abs(this.currentVehicle.speed) / 36) : 0;
     this.sound.updateVehicleAndSiren(!!this.currentVehicle, vSpeedRatio, this.wantedStars, this.elapsed);
@@ -2023,50 +2455,77 @@ export class GangsterSandboxEngine {
     const infSprint = this.activePowerUp?.kind === 'inf_sprint';
     const sprinting = infSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
     const speedMult = (this.hasSprintBoots ? 1.3 : 1.0) * (infSprint ? 1.18 : 1.0);
-    const moveSpeed = (sprinting ? 12.2 : 6.8) * speedMult;
+    const maxMoveSpeed = (sprinting ? 12.2 : 6.8) * speedMult;
 
+    // Camera horizontal forward & right basis vectors
     this.camera.getWorldDirection(_v1);
     _v1.y = 0;
-    if (_v1.lengthSq() < 0.0001) _v1.set(0, 0, -1);
+    if (_v1.lengthSq() < 0.0001) _v1.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
     _v1.normalize();
     _v2.set(-_v1.z, 0, _v1.x);
 
     _v3.set(0, 0, 0).addScaledVector(_v1, moveForward).addScaledVector(_v2, moveRight);
     const lenSq = _v3.lengthSq();
     const moving = lenSq > 0.01;
+    let targetVx = 0;
+    let targetVz = 0;
     if (moving) {
       if (lenSq > 1) _v3.normalize();
-      this.playerX += _v3.x * moveSpeed * dt;
-      this.playerZ += _v3.z * moveSpeed * dt;
-
-      const targetAngle = Math.atan2(_v3.x, _v3.z);
-      let diff = targetAngle - this.playerHeading;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.playerHeading += diff * Math.min(1, 14 * dt);
+      targetVx = _v3.x * maxMoveSpeed;
+      targetVz = _v3.z * maxMoveSpeed;
     }
 
-    const col = this.resolveCircleBuildingCollision(this.playerX, this.playerZ, 0.55);
-    this.playerX = col.x;
-    this.playerZ = col.z;
+    // Silky-smooth acceleration and deceleration
+    const accelLambda = moving ? 12.5 : 14.0;
+    this.playerVelX = THREE.MathUtils.damp(this.playerVelX, targetVx, accelLambda, dt);
+    this.playerVelZ = THREE.MathUtils.damp(this.playerVelZ, targetVz, accelLambda, dt);
+    this.playerX += this.playerVelX * dt;
+    this.playerZ += this.playerVelZ * dt;
+
+    // Over-the-shoulder character orientation: smoothly face camera aim direction whenever moving or aiming/firing
+    const aimActive = moving || this.isFiring || this.touchFiring || this.pointerLocked || this.isDraggingMouse;
+    if (aimActive) {
+      const aimYaw = Math.atan2(_v1.x, _v1.z);
+      let diff = aimYaw - this.playerHeading;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.playerHeading += diff * Math.min(1, 15 * dt);
+    }
+
+    // Solid OBB collision against all parked/moving vehicles & barrels + building AABBs
+    const colB1 = this.resolveCircleBuildingCollision(this.playerX, this.playerZ, 0.56);
+    this.playerX = colB1.x;
+    this.playerZ = colB1.z;
+
+    const colVeh = this.resolveCircleVehicleOBB(this.playerX, this.playerZ, this.playerY, 0.56, true);
+    this.playerX = colVeh.x;
+    this.playerZ = colVeh.z;
+
+    if (colVeh.collided) {
+      const colB2 = this.resolveCircleBuildingCollision(this.playerX, this.playerZ, 0.56);
+      this.playerX = colB2.x;
+      this.playerZ = colB2.z;
+    }
 
     if ((this.keys.has('Space') || this.touchJumpQueued) && this.playerGrounded) {
-      this.playerVy = 7.4;
+      this.playerVy = 7.6;
       this.playerGrounded = false;
     }
     this.playerVy -= 20 * dt;
     this.playerY += this.playerVy * dt;
-    const floorY = this.city.getGroundHeight(this.playerX, this.playerZ);
+    const floorY = Math.max(this.city.getGroundHeight(this.playerX, this.playerZ), colVeh.roofY);
     if (this.playerY <= floorY) {
       this.playerY = floorY;
       this.playerVy = 0;
       this.playerGrounded = true;
     }
 
+    const actualSpeed = Math.hypot(this.playerVelX, this.playerVelZ);
+    const animRatio = actualSpeed > 0.35 ? Math.min(1.28, actualSpeed / 8.2) : 0;
     this.playerRig.group.position.set(this.playerX, this.playerY, this.playerZ);
     this.playerRig.group.rotation.y = this.playerHeading;
     this.playerRig.animateWalk(
-      moving ? (sprinting ? 1.25 : 0.8) : 0,
+      animRatio,
       this.elapsed,
       this.camPitch,
       this.playerGrounded,
@@ -2074,10 +2533,10 @@ export class GangsterSandboxEngine {
     );
 
     let closest: VehicleEntity | null = null;
-    let bestDist = 4.6;
+    let bestDist = 2.65;
     for (const v of this.vehicles) {
       if (v.destroyed) continue;
-      const d = Math.hypot(v.x - this.playerX, v.z - this.playerZ);
+      const d = this.getVehicleSurfaceDist(v, this.playerX, this.playerZ);
       if (d < bestDist) {
         bestDist = d;
         closest = v;
@@ -2123,16 +2582,25 @@ export class GangsterSandboxEngine {
     const accel = (v.isGoldSupercar ? 30 : 21) * nitroAccelMult;
 
     if (throttle > 0.08) {
-      v.speed += accel * throttle * dt;
+      if (v.speed < -0.5) {
+        v.speed = Math.min(0, v.speed + accel * 2.8 * throttle * dt);
+      } else {
+        v.speed += accel * throttle * dt;
+      }
     } else if (throttle < -0.08) {
-      v.speed += accel * 0.9 * throttle * dt;
+      if (v.speed > 1.5) {
+        v.speed = Math.max(0, v.speed + accel * 2.8 * throttle * dt);
+      } else {
+        v.speed += accel * 1.25 * throttle * dt;
+      }
     } else {
-      v.speed *= Math.exp(-2.2 * dt);
+      v.speed *= Math.exp(-2.1 * dt);
     }
 
+    const isDrifting = handbrake && Math.abs(v.speed) > 6.5;
     if (handbrake) {
-      v.speed *= Math.exp(-4.5 * dt);
-      if (Math.abs(v.speed) > 10 && Math.abs(steerInput) > 0.35) {
+      v.speed *= Math.exp(-1.15 * dt);
+      if (isDrifting && Math.abs(steerInput) > 0.3) {
         this.driftXpAccum += dt * 18;
         if (this.driftXpAccum >= 12) {
           const burst = Math.floor(this.driftXpAccum);
@@ -2143,35 +2611,50 @@ export class GangsterSandboxEngine {
     }
 
     const capMax = maxFwd * nitroTopMult;
-    v.speed = THREE.MathUtils.clamp(v.speed, -14, capMax);
+    v.speed = THREE.MathUtils.clamp(v.speed, -16, capMax);
 
-    v.steerAngle = THREE.MathUtils.damp(v.steerAngle, steerInput * 0.55, 10, dt);
-    const turnAuthority = Math.min(1, Math.abs(v.speed) / 4.5);
+    // Smooth steering interpolation & speed-sensitive turn radius
+    v.smoothSteer = THREE.MathUtils.damp(v.smoothSteer, steerInput, 9.5, dt);
+    v.steerAngle = v.smoothSteer * 0.52;
+    v.driftSlip = THREE.MathUtils.damp(v.driftSlip, isDrifting ? -v.smoothSteer * 0.28 : 0, 9.0, dt);
+
+    const speedNorm = Math.min(1, Math.abs(v.speed) / 40);
+    const speedGrip = 1.0 - speedNorm * 0.32;
+    const turnAuthority = Math.min(1, Math.abs(v.speed) / 3.0);
     const dirSign = v.speed >= -0.2 ? 1 : -1;
-    const turnRate = (handbrake ? 3.2 : 2.35) * turnAuthority * dirSign;
-    v.heading += steerInput * turnRate * dt;
+    const turnRate = (isDrifting ? 3.05 : 2.4) * speedGrip * turnAuthority * dirSign;
+    v.heading += v.smoothSteer * turnRate * dt;
 
-    if (!this.isDraggingMouse && !this.pointerLocked) {
-      const targetYaw = v.heading + Math.PI;
+    // Tire skid trails while handbrake drifting or cornering hard at high speed
+    if (this.skidSpawnTimer > 0) this.skidSpawnTimer -= dt;
+    if ((isDrifting || (Math.abs(v.speed) > 16 && Math.abs(v.smoothSteer) > 0.65)) && v.y <= this.city.getGroundHeight(v.x, v.z) + 0.15) {
+      if (this.skidSpawnTimer <= 0) {
+        this.skidSpawnTimer = 0.032;
+        this.spawnTireSkidMarks(v);
+      }
+    }
+
+    // Smoothly auto-align third-person camera behind rear bumper when driving
+    if (this.manualLookTimer > 0) {
+      this.manualLookTimer = Math.max(0, this.manualLookTimer - dt);
+    }
+    if (this.manualLookTimer <= 0 && !this.isDraggingMouse) {
+      const targetYaw = v.heading;
       let yawDiff = targetYaw - this.camYaw;
       while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
       while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-      this.camYaw += yawDiff * Math.min(1, 2.8 * dt);
+      const alignRate = 4.2 + Math.abs(v.smoothSteer) * 1.6;
+      this.camYaw += yawDiff * Math.min(1, alignRate * dt);
+      this.camPitch = THREE.MathUtils.damp(this.camPitch, 0.22, 3.2, dt);
     }
 
     const prevY = v.y;
     v.x += Math.sin(v.heading) * v.speed * dt;
     v.z += Math.cos(v.heading) * v.speed * dt;
 
-    const col = this.resolveCircleBuildingCollision(v.x, v.z, 1.85);
+    const col = this.resolveCircleBuildingCollision(v.x, v.z, Math.max(1.75, v.rig.halfWidth * 0.96));
     if (col.collided) {
-      v.x = col.x;
-      v.z = col.z;
-      if (Math.abs(v.speed) > 10) {
-        this.damageVehicle(v, Math.abs(v.speed) * 0.65);
-        this.spawnSparks(v.x, v.y + 0.7, v.z, 0xfacc15, 4);
-      }
-      v.speed *= -0.3;
+      this.resolveVehicleBuildingResponse(v, col, 0.72);
     }
 
     const groundY = this.city.getGroundHeight(v.x, v.z);
@@ -2196,7 +2679,7 @@ export class GangsterSandboxEngine {
       }
     }
 
-    // Smash sidewalk destructible props when driving through them
+    // Smash sidewalk destructible props & detonate barrels when driving through them
     if (Math.abs(v.speed) > 3.2) {
       const fwdX = Math.sin(v.heading) * v.speed;
       const fwdZ = Math.cos(v.heading) * v.speed;
@@ -2208,34 +2691,178 @@ export class GangsterSandboxEngine {
       }
     }
 
-    for (const other of this.vehicles) {
-      if (other === v) continue;
-      const dx = v.x - other.x;
-      const dz = v.z - other.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist < 3.1 && dist > 0.01) {
-        const push = (3.1 - dist) * 0.5;
-        const nx = dx / dist;
-        const nz = dz / dist;
-        v.x += nx * push;
-        v.z += nz * push;
-        other.x -= nx * push;
-        other.z -= nz * push;
-        if (Math.abs(v.speed) > 9) {
-          other.speed += v.speed * 0.4;
-          v.speed *= 0.65;
-          this.damageVehicle(other, 22);
-          this.addWantedHeat(20);
-        }
-      }
-    }
-
     this.playerX = v.x;
     this.playerY = v.y;
     this.playerZ = v.z;
     this.playerHeading = v.heading;
 
     this.applyVehicleRigTransforms(v, dt);
+  }
+
+  private resolveVehicleBuildingResponse(
+    v: VehicleEntity,
+    col: { x: number; z: number; collided: boolean; nx: number; nz: number },
+    dmgScale: number,
+  ): void {
+    v.x = col.x;
+    v.z = col.z;
+    const fx = Math.sin(v.heading);
+    const fz = Math.cos(v.heading);
+    const vx = fx * v.speed;
+    const vz = fz * v.speed;
+    const nx = col.nx;
+    const nz = col.nz;
+    const vn = vx * nx + vz * nz;
+
+    if (vn < 0) {
+      const impact = Math.abs(vn);
+      const tx = -nz;
+      const tz = nx;
+      const vt = vx * tx + vz * tz;
+
+      // Bounce off normal (0.34) while sliding cleanly along wall tangent (0.88)
+      const nvx = -vn * 0.34 * nx + vt * 0.88 * tx;
+      const nvz = -vn * 0.34 * nz + vt * 0.88 * tz;
+      v.speed = nvx * fx + nvz * fz;
+
+      // Gently deflect steering along wall on glancing scrapes so cars don't snag
+      if (Math.abs(vt) > impact * 0.8 && v === this.currentVehicle) {
+        const tangSign = vt >= 0 ? 1 : -1;
+        const slideHeading = Math.atan2(tx * tangSign, tz * tangSign);
+        let hDiff = slideHeading - v.heading;
+        while (hDiff > Math.PI) hDiff -= Math.PI * 2;
+        while (hDiff < -Math.PI) hDiff += Math.PI * 2;
+        v.heading += hDiff * 0.14;
+      } else if (impact > 4) {
+        v.speed = -Math.sign(v.speed || 1) * Math.max(2.2, impact * 0.32);
+      }
+
+      if (impact > 5.5) {
+        this.spawnSparks(v.x - nx * 1.45, v.y + 0.65, v.z - nz * 1.45, 0xfacc15, 5);
+        this.damageVehicle(v, impact * dmgScale);
+        if (v === this.currentVehicle) {
+          this.triggerDirectionalShake(Math.min(0.65, impact * 0.024), nx, 0.4);
+        }
+      }
+    }
+  }
+
+  private getVehicleMass(v: VehicleEntity): number {
+    if (v.isCashTruck || v.style === 'enforcer') return 2.6;
+    if (v.style === 'swat' || v.isGoldSupercar) return 1.35;
+    return 1.0;
+  }
+
+  private resolveAllVehicleCollisions(): void {
+    const count = this.vehicles.length;
+    for (let i = 0; i < count; i++) {
+      const a = this.vehicles[i];
+      if (a.destroyed) continue;
+      const aFwdX = Math.sin(a.heading + a.driftSlip);
+      const aFwdZ = Math.cos(a.heading + a.driftSlip);
+      const aOff = a.rig.halfLength * 0.46;
+      const aRad = a.rig.halfWidth * 0.95;
+
+      for (let j = i + 1; j < count; j++) {
+        const b = this.vehicles[j];
+        if (b.destroyed) continue;
+        // Quick broad-phase check
+        if (Math.hypot(a.x - b.x, a.z - b.z) > a.rig.halfLength + b.rig.halfLength + 1.2) continue;
+
+        const bFwdX = Math.sin(b.heading + b.driftSlip);
+        const bFwdZ = Math.cos(b.heading + b.driftSlip);
+        const bOff = b.rig.halfLength * 0.46;
+        const bRad = b.rig.halfWidth * 0.95;
+        const minDist = aRad + bRad;
+
+        let bestOverlap = 0;
+        let bestNx = 0;
+        let bestNz = 0;
+        let hitX = 0;
+        let hitZ = 0;
+
+        for (const sa of [-1, 1]) {
+          const ax = a.x + aFwdX * (sa * aOff);
+          const az = a.z + aFwdZ * (sa * aOff);
+          for (const sb of [-1, 1]) {
+            const bx = b.x + bFwdX * (sb * bOff);
+            const bz = b.z + bFwdZ * (sb * bOff);
+            const dx = ax - bx;
+            const dz = az - bz;
+            const dist = Math.hypot(dx, dz);
+            if (dist < minDist && dist > 0.0001) {
+              const overlap = minDist - dist;
+              if (overlap > bestOverlap) {
+                bestOverlap = overlap;
+                bestNx = dx / dist;
+                bestNz = dz / dist;
+                hitX = (ax + bx) * 0.5;
+                hitZ = (az + bz) * 0.5;
+              }
+            }
+          }
+        }
+
+        if (bestOverlap > 0) {
+          const massA = this.getVehicleMass(a);
+          const massB = this.getVehicleMass(b);
+          const invMassSum = 1 / (massA + massB);
+          const ratioA = massB * invMassSum;
+          const ratioB = massA * invMassSum;
+
+          a.x += bestNx * bestOverlap * ratioA;
+          a.z += bestNz * bestOverlap * ratioA;
+          b.x -= bestNx * bestOverlap * ratioB;
+          b.z -= bestNz * bestOverlap * ratioB;
+
+          const aVx = Math.sin(a.heading) * a.speed;
+          const aVz = Math.cos(a.heading) * a.speed;
+          const bVx = Math.sin(b.heading) * b.speed;
+          const bVz = Math.cos(b.heading) * b.speed;
+
+          const relVx = aVx - bVx;
+          const relVz = aVz - bVz;
+          const relVn = relVx * bestNx + relVz * bestNz;
+
+          if (relVn < 0) {
+            const impact = -relVn;
+            const restitution = 0.42;
+            const impulse = (1 + restitution) * impact;
+
+            const nAVx = aVx + impulse * ratioA * bestNx;
+            const nAVz = aVz + impulse * ratioA * bestNz;
+            const nBVx = bVx - impulse * ratioB * bestNx;
+            const nBVz = bVz - impulse * ratioB * bestNz;
+
+            a.speed = nAVx * Math.sin(a.heading) + nAVz * Math.cos(a.heading);
+            b.speed = nBVx * Math.sin(b.heading) + nBVz * Math.cos(b.heading);
+
+            if (impact > 5.5) {
+              this.spawnSparks(hitX, Math.max(a.y, b.y) + 0.7, hitZ, 0xfacc15, 6);
+              const baseDmg = impact * 0.85;
+              this.damageVehicle(a, baseDmg * ratioA);
+              this.damageVehicle(b, baseDmg * ratioB);
+
+              if (a === this.currentVehicle || b === this.currentVehicle) {
+                const other = a === this.currentVehicle ? b : a;
+                this.triggerDirectionalShake(Math.min(0.75, impact * 0.025), bestNx, 0.3);
+                this.addWantedHeat(other.policeTier > 0 ? 35 : 15);
+              }
+            }
+          }
+
+          // Re-clamp against buildings so cars can't be shoved through walls
+          const colA = this.resolveCircleBuildingCollision(a.x, a.z, a.rig.halfWidth);
+          a.x = colA.x;
+          a.z = colA.z;
+          a.rig.group.position.set(a.x, a.y, a.z);
+          const colB = this.resolveCircleBuildingCollision(b.x, b.z, b.rig.halfWidth);
+          b.x = colB.x;
+          b.z = colB.z;
+          b.rig.group.position.set(b.x, b.y, b.z);
+        }
+      }
+    }
   }
 
   private updateVehiclesAI(dt: number): void {
@@ -2295,12 +2922,10 @@ export class GangsterSandboxEngine {
 
         v.x += Math.sin(v.heading) * v.speed * dt;
         v.z += Math.cos(v.heading) * v.speed * dt;
-        const col = this.resolveCircleBuildingCollision(v.x, v.z, 1.85);
+        const col = this.resolveCircleBuildingCollision(v.x, v.z, Math.max(1.75, v.rig.halfWidth * 0.96));
         if (col.collided) {
-          v.x = col.x;
-          v.z = col.z;
+          this.resolveVehicleBuildingResponse(v, col, 0.45);
           v.heading += Math.PI * 0.35;
-          v.speed *= 0.4;
         }
 
         if (!this.currentVehicle && dist < 2.8 && !this.isWasted) {
@@ -2330,6 +2955,12 @@ export class GangsterSandboxEngine {
         v.x += Math.sin(v.heading) * v.speed * dt;
         v.z += Math.cos(v.heading) * v.speed * dt;
 
+        const col = this.resolveCircleBuildingCollision(v.x, v.z, Math.max(1.75, v.rig.halfWidth * 0.96));
+        if (col.collided) {
+          this.resolveVehicleBuildingResponse(v, col, 0.35);
+          v.heading += Math.PI * 0.5;
+        }
+
         const limit = 2 * CELL_PITCH + 10;
         if (v.x > limit) v.x = -limit;
         if (v.x < -limit) v.x = limit;
@@ -2347,6 +2978,10 @@ export class GangsterSandboxEngine {
         v.speed *= Math.exp(-3.5 * dt);
         v.x += Math.sin(v.heading) * v.speed * dt;
         v.z += Math.cos(v.heading) * v.speed * dt;
+        const col = this.resolveCircleBuildingCollision(v.x, v.z, Math.max(1.75, v.rig.halfWidth * 0.96));
+        if (col.collided) {
+          this.resolveVehicleBuildingResponse(v, col, 0.4);
+        }
       }
 
       const floorY = this.city.getGroundHeight(v.x, v.z);
@@ -2361,9 +2996,57 @@ export class GangsterSandboxEngine {
     }
   }
 
+  private spawnTireSkidMarks(v: VehicleEntity): void {
+    const yaw = v.heading + v.driftSlip;
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const rearDist = v.rig.halfLength * 0.62;
+    const trackHalf = v.rig.halfWidth - 0.16;
+    const groundY = this.city.getGroundHeight(v.x, v.z) + 0.035;
+
+    for (const side of [-1, 1]) {
+      const wx = v.x - sinY * rearDist + cosY * (side * trackHalf);
+      const wz = v.z - cosY * rearDist - sinY * (side * trackHalf);
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x090c12,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.skidGeo, mat);
+      mesh.position.set(wx, groundY, wz);
+      mesh.rotation.y = yaw;
+      this.scene.add(mesh);
+      this.skidMarks.push({ mesh, life: 2.4, maxLife: 2.4 });
+    }
+
+    while (this.skidMarks.length > 110) {
+      const oldest = this.skidMarks.shift();
+      if (oldest) {
+        this.scene.remove(oldest.mesh);
+        (oldest.mesh.material as THREE.Material).dispose();
+      }
+    }
+  }
+
   private applyVehicleRigTransforms(v: VehicleEntity, dt: number): void {
     v.rig.group.position.set(v.x, v.y, v.z);
-    v.rig.group.rotation.y = v.heading;
+    v.rig.group.rotation.order = 'YXZ';
+    v.rig.group.rotation.y = v.heading + v.driftSlip;
+    v.rig.group.rotation.z =
+      v === this.currentVehicle
+        ? -v.smoothSteer * Math.min(1, Math.abs(v.speed) / 22) * 0.055
+        : 0;
+
+    if (v === this.currentVehicle) {
+      const braking =
+        this.keys.has('KeyS') ||
+        this.keys.has('ArrowDown') ||
+        this.keys.has('Space') ||
+        this.touchJumpQueued ||
+        this.touchMoveY > 0.2;
+      v.rig.taillightMat.emissiveIntensity = braking ? 4.2 : 2.0;
+    }
 
     const wheelRot = v.speed * dt * 2.5;
     for (const w of v.rig.wheels) {
@@ -2506,6 +3189,9 @@ export class GangsterSandboxEngine {
       const col = this.resolveCircleBuildingCollision(r.x, r.z, 0.5);
       r.x = col.x;
       r.z = col.z;
+      const vehCol = this.resolveCircleVehicleOBB(r.x, r.z, r.y, 0.5, false);
+      r.x = vehCol.x;
+      r.z = vehCol.z;
       r.y = this.city.getGroundHeight(r.x, r.z);
       r.rig.group.position.set(r.x, r.y, r.z);
       r.rig.group.rotation.y = r.heading;
@@ -2534,6 +3220,7 @@ export class GangsterSandboxEngine {
         prop.vx = 0;
         prop.vy = 0;
         prop.vz = 0;
+        prop.mesh.visible = true;
         prop.mesh.position.set(prop.x, prop.y, prop.z);
         prop.mesh.rotation.set(0, prop.homeRotY, 0);
         continue;
@@ -2764,6 +3451,15 @@ export class GangsterSandboxEngine {
           }
         }
       }
+      if (!detonated) {
+        for (const prop of this.destructibleProps) {
+          if (prop.smashed || prop.kind !== 'barrel') continue;
+          if (Math.hypot(prop.x - pr.x, prop.z - pr.z) < 0.9 && Math.abs(prop.y + 0.65 - pr.y) < 1.2) {
+            detonated = true;
+            break;
+          }
+        }
+      }
 
       if (detonated) {
         this.scene.remove(pr.mesh);
@@ -2817,6 +3513,18 @@ export class GangsterSandboxEngine {
       if (sp.life <= 0 || sp.mesh.position.y < 0) {
         this.scene.remove(sp.mesh);
         this.sparks.splice(i, 1);
+      }
+    }
+
+    for (let i = this.skidMarks.length - 1; i >= 0; i--) {
+      const sm = this.skidMarks[i];
+      sm.life -= dt;
+      if (sm.life <= 0) {
+        this.scene.remove(sm.mesh);
+        (sm.mesh.material as THREE.Material).dispose();
+        this.skidMarks.splice(i, 1);
+      } else {
+        (sm.mesh.material as THREE.MeshBasicMaterial).opacity = 0.52 * (sm.life / sm.maxLife);
       }
     }
   }
@@ -2960,15 +3668,18 @@ export class GangsterSandboxEngine {
     this.camLookSmooth.y = THREE.MathUtils.damp(this.camLookSmooth.y, ty, 12, dt);
     this.camLookSmooth.z = THREE.MathUtils.damp(this.camLookSmooth.z, tz, 14, dt);
 
-    const dist = inCar ? 8.8 : 5.4;
-    const heightBoost = inCar ? 2.4 : 1.1;
+    const dist = inCar ? 8.8 : 4.85;
+    const heightBoost = inCar ? 2.4 : 0.95;
+    const shoulderOffset = inCar ? 0 : 0.62;
+    const rightX = -Math.cos(this.camYaw) * shoulderOffset;
+    const rightZ = Math.sin(this.camYaw) * shoulderOffset;
 
     const cosP = Math.cos(this.camPitch);
     const sinP = Math.sin(this.camPitch);
     _camGoal.set(
-      this.camLookSmooth.x - Math.sin(this.camYaw) * dist * cosP,
+      this.camLookSmooth.x + rightX - Math.sin(this.camYaw) * dist * cosP,
       this.camLookSmooth.y + dist * sinP + heightBoost,
-      this.camLookSmooth.z - Math.cos(this.camYaw) * dist * cosP,
+      this.camLookSmooth.z + rightZ - Math.cos(this.camYaw) * dist * cosP,
     );
     _camGoal.y = Math.max(0.85, _camGoal.y);
 
@@ -2982,7 +3693,7 @@ export class GangsterSandboxEngine {
       this.camShake = Math.max(0, this.camShake - dt * 2.8);
     }
 
-    _lookGoal.set(this.camLookSmooth.x, this.camLookSmooth.y + 0.3, this.camLookSmooth.z);
+    _lookGoal.set(this.camLookSmooth.x + rightX, this.camLookSmooth.y + 0.3, this.camLookSmooth.z + rightZ);
     this.camera.lookAt(_lookGoal);
 
     const nitroZoom = inCar && this.nitroActive ? (this.hasNitroTurbo ? 13 : 9) : 0;
@@ -3119,6 +3830,20 @@ export class GangsterSandboxEngine {
     const comboMult =
       this.comboCount >= 2 ? Math.min(2.5, 1 + Math.max(0, this.comboCount - 1) * 0.5) : 1;
 
+    let nearbyVehiclePrompt: HudSnapshot['nearbyVehiclePrompt'] = null;
+    if (this.nearbyVehicle && !this.currentVehicle && !this.isWasted) {
+      _v1.set(this.nearbyVehicle.x, this.nearbyVehicle.y + 2.3, this.nearbyVehicle.z).project(this.camera);
+      const sx = (_v1.x * 0.5 + 0.5) * 100;
+      const sy = (-_v1.y * 0.5 + 0.5) * 100;
+      const visible = _v1.z > 0 && _v1.z < 1 && sx >= 8 && sx <= 92 && sy >= 12 && sy <= 85;
+      nearbyVehiclePrompt = {
+        name: this.nearbyVehicle.name,
+        x: THREE.MathUtils.clamp(sx, 12, 88),
+        y: THREE.MathUtils.clamp(sy, 14, 82),
+        visible,
+      };
+    }
+
     this.onHudUpdate({
       gameStarted: this.gameStarted,
       health: Math.round(this.health),
@@ -3146,6 +3871,7 @@ export class GangsterSandboxEngine {
       inSafehouse: this.inSafehouse,
       safehouseProgress: Math.min(1, this.safehouseHoldTimer / 2.0),
       hitMarker: this.hitMarker,
+      aimLocked: this.aimLocked,
       inVehicle: !!this.currentVehicle,
       vehicleName: this.currentVehicle ? this.currentVehicle.name : '',
       vehicleSpeedKmh: this.currentVehicle ? Math.round(Math.abs(this.currentVehicle.speed) * 4.2) : 0,
@@ -3155,6 +3881,7 @@ export class GangsterSandboxEngine {
       nitro: Math.round(this.nitro),
       nitroActive: this.nitroActive,
       nearbyVehicleName: this.nearbyVehicle ? this.nearbyVehicle.name : null,
+      nearbyVehiclePrompt,
       equippedWeapon: this.equippedWeapon,
       unlockedWeapons: { ...this.unlockedWeapons },
       ammo: { ...this.ammo },
@@ -3188,6 +3915,7 @@ export class GangsterSandboxEngine {
 
   public dispose(): void {
     this.disposed = true;
+    this.notifyCgStop();
     this.saveProgress();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
@@ -3200,10 +3928,17 @@ export class GangsterSandboxEngine {
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDown);
 
+    for (const sm of this.skidMarks) {
+      this.scene.remove(sm.mesh);
+      (sm.mesh.material as THREE.Material).dispose();
+    }
+    this.skidMarks = [];
+
     this.sound.dispose();
     this.textures.dispose();
     this.sparkGeo.dispose();
     this.smokeGeo.dispose();
+    this.skidGeo.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

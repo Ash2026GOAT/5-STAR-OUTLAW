@@ -307,6 +307,7 @@ export interface HudSnapshot {
   inSafehouse: boolean;
   safehouseProgress: number;
   hitMarker: 'none' | 'hit' | 'kill';
+  aimLocked: boolean;
   inVehicle: boolean;
   vehicleName: string;
   vehicleSpeedKmh: number;
@@ -314,6 +315,7 @@ export interface HudSnapshot {
   nitro: number;
   nitroActive: boolean;
   nearbyVehicleName: string | null;
+  nearbyVehiclePrompt: { name: string; x: number; y: number; visible: boolean } | null;
   equippedWeapon: WeaponId;
   unlockedWeapons: Record<WeaponId, boolean>;
   ammo: Record<WeaponId, number>;

@@ -12,7 +12,7 @@ interface MiniMapProps {
 
 export function MiniMap({ playerX, playerZ, playerHeading, entities, wantedStars, compact = false }: MiniMapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const size = compact ? 114 : 164;
+  const size = compact ? 96 : 164;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -21,7 +21,7 @@ export function MiniMap({ playerX, playerZ, playerHeading, entities, wantedStars
     if (!ctx) return;
 
     const half = size * 0.5;
-    const scale = compact ? 0.58 : 0.84;
+    const scale = compact ? 0.5 : 0.84;
 
     ctx.clearRect(0, 0, size, size);
 

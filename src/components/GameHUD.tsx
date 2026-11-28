@@ -211,12 +211,12 @@ export function GameHUD({
       </div>
 
       {/* MAIN HUD CANVAS FRAME */}
-      <div className="flex flex-1 flex-col justify-between px-3 pt-3 pb-4 sm:px-4 sm:pt-4 sm:pb-4">
+      <div className="flex flex-1 flex-col justify-between px-2.5 pt-2.5 pb-4 sm:px-4 sm:pt-4 sm:pb-4">
         {/* TOP ROW */}
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-2 sm:gap-3">
           {/* Top-Left: Compact Outlaw Status + Collapsible Contract Tracker */}
-          <div className={`pointer-events-auto flex flex-col gap-2 ${isMobileLayout ? 'w-52' : 'w-68'}`}>
-            <div className="rounded-lg border border-white/10 bg-slate-950/90 p-2.5 shadow-lg">
+          <div className={`pointer-events-auto flex flex-col gap-1.5 sm:gap-2 ${isMobileLayout ? 'w-40' : 'w-68'}`}>
+            <div className="rounded-lg border border-white/10 bg-slate-950/90 p-2 sm:p-2.5 shadow-lg">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-display text-xs font-black tracking-wider text-white uppercase drop-shadow-[0_0_8px_rgba(251,191,36,0.45)]">
                   5-STAR <span className="text-amber-400">OUTLAW</span>
@@ -343,35 +343,41 @@ export function GameHUD({
             </div>
           </div>
 
-          {/* Top-Right: Single Clean Horizontal Action Row (+ Mobile MiniMap) */}
+          {/* Top-Right: Single Clean Horizontal Action Row (+ Mobile MiniMap strictly below) */}
           <div className="pointer-events-auto flex flex-col items-end gap-2">
-            <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+            <div className={`flex flex-wrap items-center justify-end ${isMobileLayout ? 'gap-1' : 'gap-1.5 sm:gap-2'}`}>
               <button
                 type="button"
                 onClick={onOpenShop}
-                className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-400/50 bg-amber-500/20 px-2.5 py-1.5 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/30 sm:px-3"
+                className={`flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-amber-400/50 bg-amber-500/20 font-bold text-amber-300 transition-colors hover:bg-amber-500/30 ${
+                  isMobileLayout ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs sm:px-3'
+                }`}
               >
-                <ShoppingBag className="h-3.5 w-3.5" />
+                <ShoppingBag className={isMobileLayout ? 'h-3 w-3' : 'h-3.5 w-3.5'} />
                 <span>{isMobileLayout ? 'SHOP' : 'SHOP [B]'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={onOpenLeaderboard}
-                className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-cyan-400/50 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-bold text-cyan-300 transition-colors hover:bg-cyan-500/25 sm:px-3"
+                className={`flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-400/50 bg-cyan-500/15 font-bold text-cyan-300 transition-colors hover:bg-cyan-500/25 ${
+                  isMobileLayout ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs sm:px-3'
+                }`}
               >
-                <Trophy className="h-3.5 w-3.5" />
+                <Trophy className={isMobileLayout ? 'h-3 w-3' : 'h-3.5 w-3.5'} />
                 <span>{isMobileLayout ? 'RANK' : 'RANK [L]'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={onCycleControlMode}
-                className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-slate-950/90 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white"
+                className={`flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-white/15 bg-slate-950/90 font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white ${
+                  isMobileLayout ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs'
+                }`}
                 title="Switch Touch / Desktop Mode"
               >
                 {isMobileLayout ? (
-                  <Smartphone className="h-3.5 w-3.5 text-cyan-400" />
+                  <Smartphone className="h-3 w-3 text-cyan-400" />
                 ) : (
                   <Monitor className="h-3.5 w-3.5 text-cyan-400" />
                 )}
@@ -381,7 +387,9 @@ export function GameHUD({
               <button
                 type="button"
                 onClick={onTogglePhonk}
-                className={`flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                className={`flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border font-semibold transition-colors ${
+                  isMobileLayout ? 'px-1.5 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs'
+                } ${
                   hud.phonkPlaying
                     ? 'border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-300'
                     : 'border-white/10 bg-slate-950/90 text-slate-300 hover:border-white/25 hover:text-white'
@@ -389,14 +397,16 @@ export function GameHUD({
                 title="Toggle 130 BPM Phonk Beat [M]"
               >
                 {hud.phonkPlaying ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                <Music className="h-3.5 w-3.5" />
+                {!isMobileLayout && <Music className="h-3.5 w-3.5" />}
                 <span className="hidden sm:inline">{hud.phonkPlaying ? 'ON [M]' : 'AUDIO [M]'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={onOpenPause}
-                className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-slate-950/90 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white"
+                className={`flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg border border-white/15 bg-slate-950/90 font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white ${
+                  isMobileLayout ? 'px-1.5 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs'
+                }`}
                 title="Pause Menu [P / ESC]"
                 aria-label="Pause Menu"
               >
@@ -416,11 +426,11 @@ export function GameHUD({
                   wantedStars={hud.wantedStars}
                 />
                 {hud.inVehicle ? (
-                  <div className="w-28 rounded-md border border-white/10 bg-slate-950/90 px-2.5 py-1.5 text-right">
-                    <div className="font-mono-tabular text-sm font-bold text-white">
-                      {hud.vehicleSpeedKmh} <span className="text-[10px] text-slate-400">KM/H</span>
+                  <div className="w-24 rounded-md border border-white/10 bg-slate-950/90 px-2 py-1 text-right">
+                    <div className="font-mono-tabular text-xs font-bold text-white">
+                      {hud.vehicleSpeedKmh} <span className="text-[9px] text-slate-400">KM/H</span>
                     </div>
-                    <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
                       <div
                         className={`h-full transition-[width] duration-75 ${
                           hud.nitroActive ? 'bg-cyan-300' : 'bg-sky-500'
@@ -430,18 +440,24 @@ export function GameHUD({
                     </div>
                   </div>
                 ) : (
-                  <div className="rounded-md border border-white/10 bg-slate-950/90 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
+                  <div className="rounded-md border border-white/10 bg-slate-950/90 px-2 py-1 text-[10px] font-semibold text-amber-300">
                     {WEAPONS[hud.equippedWeapon].name} ·{' '}
                     <span className="font-mono-tabular text-white">
                       {WEAPONS[hud.equippedWeapon].infiniteAmmo ? 'INF' : hud.ammo[hud.equippedWeapon]}
                     </span>
                   </div>
                 )}
-                {statusChips}
               </div>
             )}
           </div>
         </div>
+
+        {/* Mobile Status Chips & COMBO multiplier positioned cleanly above right-side action buttons */}
+        {isMobileLayout && (
+          <div className="pointer-events-none fixed right-4 bottom-[168px] z-10 flex flex-col items-end gap-1.5">
+            {statusChips}
+          </div>
+        )}
 
         {/* CENTER VIEWPORT: Popups, Hit-Marker Crosshair, Prompts, Wasted Banner */}
         <div className="pointer-events-none fixed inset-0 flex flex-col items-center justify-center">
@@ -463,20 +479,42 @@ export function GameHUD({
           {!hud.inVehicle && !hud.isWasted && !hud.paused && (
             <div className="relative flex items-center justify-center">
               <Crosshair
-                className={`h-5 w-5 transition-transform duration-75 drop-shadow ${
+                className={`h-5 w-5 transition-all duration-75 drop-shadow ${
                   hud.hitMarker === 'kill'
                     ? 'scale-125 text-rose-500'
-                    : hud.hitMarker === 'hit'
-                      ? 'scale-110 text-amber-300'
-                      : 'text-white/80'
+                    : hud.aimLocked
+                      ? 'scale-110 text-rose-500 drop-shadow-[0_0_6px_rgba(244,63,94,0.85)]'
+                      : hud.hitMarker === 'hit'
+                        ? 'scale-110 text-white'
+                        : 'text-white/85'
                 }`}
               />
+              {hud.aimLocked && hud.hitMarker === 'none' && (
+                <div className="absolute h-7 w-7 rounded-full border border-rose-500/75" />
+              )}
               {hud.hitMarker !== 'none' && (
-                <div
-                  className={`absolute h-7 w-7 rotate-45 border-2 ${
-                    hud.hitMarker === 'kill' ? 'border-rose-500' : 'border-white'
-                  }`}
-                />
+                <div className="absolute flex h-7 w-7 items-center justify-center">
+                  <span
+                    className={`absolute h-2.5 w-0.5 rotate-45 -translate-x-2 -translate-y-2 ${
+                      hud.hitMarker === 'kill' ? 'bg-rose-500' : 'bg-white'
+                    }`}
+                  />
+                  <span
+                    className={`absolute h-2.5 w-0.5 -rotate-45 translate-x-2 -translate-y-2 ${
+                      hud.hitMarker === 'kill' ? 'bg-rose-500' : 'bg-white'
+                    }`}
+                  />
+                  <span
+                    className={`absolute h-2.5 w-0.5 -rotate-45 -translate-x-2 translate-y-2 ${
+                      hud.hitMarker === 'kill' ? 'bg-rose-500' : 'bg-white'
+                    }`}
+                  />
+                  <span
+                    className={`absolute h-2.5 w-0.5 rotate-45 translate-x-2 translate-y-2 ${
+                      hud.hitMarker === 'kill' ? 'bg-rose-500' : 'bg-white'
+                    }`}
+                  />
+                </div>
               )}
             </div>
           )}
@@ -501,13 +539,32 @@ export function GameHUD({
             </div>
           )}
 
-          {!hud.isWasted && !hud.paused && hud.nearbyVehicleName && !hud.inVehicle && (
+          {!hud.isWasted && !hud.paused && !hud.inVehicle && hud.nearbyVehiclePrompt && hud.nearbyVehiclePrompt.visible && (
+            <div
+              className="absolute -translate-x-1/2 -translate-y-full rounded-md border border-amber-400/75 bg-slate-950/94 px-3 py-1.5 text-center shadow-xl"
+              style={{
+                left: `${hud.nearbyVehiclePrompt.x}%`,
+                top: `${hud.nearbyVehiclePrompt.y}%`,
+              }}
+            >
+              <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-black tracking-wide text-amber-300 uppercase">
+                <span className="rounded bg-amber-400 px-1.5 py-0.5 font-mono-tabular text-[10px] font-black text-slate-950">
+                  {isMobileLayout ? 'TAP' : 'E'}
+                </span>
+                <span>HIJACK</span>
+                <span className="text-slate-400">·</span>
+                <span className="font-semibold text-cyan-200 normal-case">{hud.nearbyVehiclePrompt.name}</span>
+              </div>
+            </div>
+          )}
+
+          {!hud.isWasted && !hud.paused && hud.nearbyVehicleName && !hud.inVehicle && !hud.nearbyVehiclePrompt?.visible && (
             <div className="absolute bottom-36 sm:bottom-32 rounded-md border border-cyan-400/45 bg-slate-950/92 px-4 py-1.5 text-xs font-semibold text-cyan-200 shadow-lg">
               {isMobileLayout ? (
-                `Tap Car to Hijack ${hud.nearbyVehicleName}`
+                `Tap HIJACK for ${hud.nearbyVehicleName}`
               ) : (
                 <>
-                  Press <span className="font-mono-tabular text-amber-300">[E]</span> to Hijack {hud.nearbyVehicleName}
+                  Press <span className="font-mono-tabular text-amber-300">[E]</span> HIJACK · {hud.nearbyVehicleName}
                 </>
               )}
             </div>

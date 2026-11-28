@@ -286,7 +286,13 @@ export class GangsterSandboxEngine {
   private touchMoveX = 0;
   private touchMoveY = 0;
   private touchSprint = false;
+  private touchSprintButton = false;
   private touchJumpQueued = false;
+  private touchDriveLeft = false;
+  private touchDriveRight = false;
+  private touchDriveGas = false;
+  private touchDriveBrake = false;
+  private touchDriveNitro = false;
 
   // Vehicle state
   private currentVehicle: VehicleEntity | null = null;
@@ -465,7 +471,7 @@ export class GangsterSandboxEngine {
     if (p) {
       this.keys.clear();
       this.isFiring = false;
-      this.touchFiring = false;
+      this.resetTouchInputs();
       this.isDraggingMouse = false;
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock?.();
@@ -1192,11 +1198,43 @@ export class GangsterSandboxEngine {
     this.setupMission(MISSION_ORDER[this.missionIndex], false);
   }
 
+  private resetTouchInputs(): void {
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchSprint = false;
+    this.touchSprintButton = false;
+    this.touchFiring = false;
+    this.touchJumpQueued = false;
+    this.touchDriveLeft = false;
+    this.touchDriveRight = false;
+    this.touchDriveGas = false;
+    this.touchDriveBrake = false;
+    this.touchDriveNitro = false;
+  }
+
   // Mobile Touch Control Hooks
   public setTouchMove(x: number, y: number, sprint: boolean): void {
     this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
     this.touchMoveY = THREE.MathUtils.clamp(y, -1, 1);
     this.touchSprint = sprint;
+  }
+
+  public setTouchSprintButton(active: boolean): void {
+    this.touchSprintButton = active;
+  }
+
+  public setTouchDrive(drive: {
+    left?: boolean;
+    right?: boolean;
+    gas?: boolean;
+    brake?: boolean;
+    nitro?: boolean;
+  }): void {
+    if (drive.left !== undefined) this.touchDriveLeft = drive.left;
+    if (drive.right !== undefined) this.touchDriveRight = drive.right;
+    if (drive.gas !== undefined) this.touchDriveGas = drive.gas;
+    if (drive.brake !== undefined) this.touchDriveBrake = drive.brake;
+    if (drive.nitro !== undefined) this.touchDriveNitro = drive.nitro;
   }
 
   public addTouchLook(dx: number, dy: number): void {
@@ -1357,6 +1395,7 @@ export class GangsterSandboxEngine {
       this.playerRig.group.position.set(this.playerX, this.playerY, this.playerZ);
 
       this.currentVehicle = null;
+      this.resetTouchInputs();
       this.sound.playHijackDoor();
       this.emitHud();
       return;
@@ -1378,6 +1417,7 @@ export class GangsterSandboxEngine {
       this.currentVehicle = v;
       this.playerVelX = 0;
       this.playerVelZ = 0;
+      this.resetTouchInputs();
       this.playerRig.group.visible = false;
       this.camYaw = v.heading;
       this.camPitch = 0.22;
@@ -2453,7 +2493,12 @@ export class GangsterSandboxEngine {
     if (this.keys.has('KeyA')) moveRight -= 1;
 
     const infSprint = this.activePowerUp?.kind === 'inf_sprint';
-    const sprinting = infSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
+    const sprinting =
+      infSprint ||
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.touchSprint ||
+      this.touchSprintButton;
     const speedMult = (this.hasSprintBoots ? 1.3 : 1.0) * (infSprint ? 1.18 : 1.0);
     const maxMoveSpeed = (sprinting ? 12.2 : 6.8) * speedMult;
 
@@ -2549,17 +2594,20 @@ export class GangsterSandboxEngine {
     const v = this.currentVehicle!;
     this.nearbyVehicle = null;
 
-    let throttle = -this.touchMoveY;
-    let steerInput = -this.touchMoveX;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttle += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttle -= 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steerInput += 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steerInput -= 1;
+    let throttle = 0;
+    let steerInput = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchDriveGas) throttle += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchDriveBrake) throttle -= 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchDriveLeft) steerInput += 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchDriveRight) steerInput -= 1;
+    if (this.touchDriveNitro && !this.touchDriveBrake && throttle <= 0) {
+      throttle = 1;
+    }
     throttle = THREE.MathUtils.clamp(throttle, -1, 1);
     steerInput = THREE.MathUtils.clamp(steerInput, -1, 1);
 
-    const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
-    const handbrake = this.keys.has('Space') || this.touchJumpQueued;
+    const boost = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchDriveNitro;
+    const handbrake = this.keys.has('Space');
 
     const wantsNitro = boost && Math.abs(throttle) > 0.05 && this.nitro > 2;
     if (wantsNitro) {
@@ -3043,8 +3091,7 @@ export class GangsterSandboxEngine {
         this.keys.has('KeyS') ||
         this.keys.has('ArrowDown') ||
         this.keys.has('Space') ||
-        this.touchJumpQueued ||
-        this.touchMoveY > 0.2;
+        this.touchDriveBrake;
       v.rig.taillightMat.emissiveIntensity = braking ? 4.2 : 2.0;
     }
 

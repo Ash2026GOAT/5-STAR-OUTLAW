@@ -5,7 +5,7 @@ import { PauseMenuModal } from './components/PauseMenuModal';
 import { RewardedAdModal, type RewardedAdKind } from './components/RewardedAdModal';
 import { ShopModal } from './components/ShopModal';
 import { StartScreen } from './components/StartScreen';
-import { TouchControls } from './components/TouchControls';
+import { TouchControls, type TouchDriveState } from './components/TouchControls';
 import { GangsterSandboxEngine } from './game/engine';
 import { loadSaveData } from './game/storage';
 import {
@@ -240,6 +240,38 @@ export default function App() {
     setRewardedAd(null);
   }, []);
 
+  const handleTouchMove = useCallback((x: number, y: number, sprint: boolean) => {
+    engineRef.current?.setTouchMove(x, y, sprint);
+  }, []);
+
+  const handleTouchSprintButton = useCallback((active: boolean) => {
+    engineRef.current?.setTouchSprintButton(active);
+  }, []);
+
+  const handleTouchLook = useCallback((dx: number, dy: number) => {
+    engineRef.current?.addTouchLook(dx, dy);
+  }, []);
+
+  const handleTouchFire = useCallback((firing: boolean) => {
+    engineRef.current?.setTouchFiring(firing);
+  }, []);
+
+  const handleTouchJump = useCallback(() => {
+    engineRef.current?.triggerJump();
+  }, []);
+
+  const handleTouchHijack = useCallback(() => {
+    engineRef.current?.triggerHijack();
+  }, []);
+
+  const handleTouchSwapWeapon = useCallback(() => {
+    engineRef.current?.cycleWeapon();
+  }, []);
+
+  const handleTouchDrive = useCallback((drive: TouchDriveState) => {
+    engineRef.current?.setTouchDrive(drive);
+  }, []);
+
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-slate-950">
       {/* Dedicated isolated WebGL canvas mount */}
@@ -267,12 +299,16 @@ export default function App() {
         <TouchControls
           inVehicle={hud.inVehicle}
           canHijack={!!hud.nearbyVehicleName}
-          onMove={(x, y, sprint) => engineRef.current?.setTouchMove(x, y, sprint)}
-          onLook={(dx, dy) => engineRef.current?.addTouchLook(dx, dy)}
-          onFireChange={(firing) => engineRef.current?.setTouchFiring(firing)}
-          onJump={() => engineRef.current?.triggerJump()}
-          onHijack={() => engineRef.current?.triggerHijack()}
-          onSwapWeapon={() => engineRef.current?.cycleWeapon()}
+          nitroPct={hud.nitro}
+          nitroActive={hud.nitroActive}
+          onMove={handleTouchMove}
+          onSprintButtonChange={handleTouchSprintButton}
+          onLook={handleTouchLook}
+          onFireChange={handleTouchFire}
+          onJump={handleTouchJump}
+          onHijack={handleTouchHijack}
+          onSwapWeapon={handleTouchSwapWeapon}
+          onDriveChange={handleTouchDrive}
         />
       )}
 
